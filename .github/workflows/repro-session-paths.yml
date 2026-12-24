@@ -1,0 +1,22 @@
+name: Reproduce session paths
+on:
+  push:
+    branches: ["repro/**"]
+permissions:
+  contents: read
+jobs:
+  ce-retro:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - name: Find one recorded session the way ce-retro does
+        run: python repro/session_paths.py "${{ github.workspace }}"
