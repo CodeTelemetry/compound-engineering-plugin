@@ -730,6 +730,65 @@ describe("retro-state ledger", () => {
     expect(found.stores_to_find.map((s: { harness: string }) => s.harness)).toEqual(["codex", "claude"])
   })
 
+  // Runs the script as on Windows: native Python beside Git Bash. Elsewhere, stand-ins play Git Bash
+  // (`find` prints the sandbox as /c/..., which Python cannot open, and `cygpath -m -f -` maps it
+  // back), and a child's text output is decoded with the ANSI code page unless an encoding is named.
+  function runOnWindows(root: string, env: NodeJS.ProcessEnv, cwd: string, args: string[]) {
+    if (process.platform === "win32") return run(env, cwd, args).json
+    const bin = path.join(root, "bin")
+    mkdirSync(bin)
+    const stub = (name: string, ...lines: string[]) =>
+      writeFileSync(path.join(bin, name), ["#!/bin/sh", ...lines, ""].join("\n"), { mode: 0o755 })
+    stub("find", `'${Bun.which("find")}' "$@" | sed 's|^${root}/|/c/|'`)
+    stub(
+      "cygpath",
+      '[ "$*" = "-m -f -" ] || exit 1',
+      "while IFS= read -r file; do",
+      `  case "$file" in /c/*) printf '%s\\n' "${root}/\${file#/c/}" ;; *) exit 1 ;; esac`,
+      "done",
+    )
+    const probe = [
+      "import importlib.util, subprocess",
+      `spec = importlib.util.spec_from_file_location("rs", ${JSON.stringify(SCRIPT)})`,
+      "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)",
+      "m.IS_WINDOWS, real = True, subprocess.run",
+      "subprocess.run = lambda argv, **kw: real(argv, **{**kw, 'encoding': kw.get('encoding') or 'cp1252'})",
+      "m.main()",
+    ].join("\n")
+    const winEnv = { ...env, PATH: `${bin}:${env.PATH}`, CE_PEER_BASH: "", CLAUDE_CODE_GIT_BASH_PATH: Bun.which("bash") ?? "" }
+    return JSON.parse(spawnSync("python3", ["-c", probe, ...args], { cwd, env: winEnv, encoding: "utf8" }).stdout)
+  }
+
+  test("on Windows, sessions reads the paths Git Bash discovers and does not report the home they came from as missing", () => {
+    const { root, env: base } = sandbox()
+    const home = base.HOME as string
+    const env = { ...base, USERPROFILE: home, APPDATA: "", XDG_CONFIG_HOME: "", CLAUDE_CONFIG_DIR: "", CODEX_HOME: "" }
+    const main = repo(env, root)
+    const checkout = git(env, main, "rev-parse", "--show-toplevel")
+    codexRollout(path.join(home, ".codex"), checkout, "usual")
+    codexRollout(path.join(home, ".config", "orca", "codex-accounts", "Zoë Ångström", "home"), checkout, "app")
+    const out = mkdtempSync(path.join(root, "run-"))
+
+    const found = runOnWindows(root, env, main, ["sessions", "--days", "7", "--out", out])
+    expect(found).toMatchObject({ files_searched: 2, parse_errors: 0, warnings: [] })
+    expect(found.by_harness).toEqual({ codex: { sessions: 2, subagents: 0 } })
+    expect(found.stores_to_find.map((s: { harness: string }) => s.harness)).toEqual(["claude"])
+  })
+
+  test("a Windows path is under its home whatever its separators and letter case", () => {
+    const probe = [
+      "import importlib.util, json, ntpath, sys",
+      `spec = importlib.util.spec_from_file_location("rs", ${JSON.stringify(SCRIPT)})`,
+      "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)",
+      "print(json.dumps([m.is_under(p, 'C:\\\\Users\\\\Test\\\\.codex', ntpath) for p in sys.argv[1:]]))",
+    ].join("\n")
+    const inside = ["C:/Users/Test/.codex/sessions/s.jsonl", "C:\\Users\\Test\\.codex/sessions/s.jsonl", "c:/users/test/.codex/sessions/s.jsonl"]
+    const outside = ["C:/Users/Test/.agents/sessions/s.jsonl", "C:/Users/Test/.codex-old/sessions/s.jsonl"]
+    const r = spawnSync("python3", ["-c", probe, ...inside, ...outside], { encoding: "utf8" })
+    expect(r.status, r.stderr).toBe(0)
+    expect(JSON.parse(r.stdout)).toEqual([true, true, true, false, false])
+  })
+
   test("a known host app whose store moved is listed under stores_to_find, even with the old store left behind", () => {
     const { root, env } = sandbox()
     const main = repo(env, root)
