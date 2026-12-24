@@ -35,7 +35,7 @@ print("discovery stderr:", found.stderr.strip()[:300])
 state = subprocess.run([sys.executable, str(repo / "skills/ce-retro/scripts/retro-state.py"), "sessions", "--days", "7", "--out", str(out)],
                        capture_output=True, text=True, env=env, cwd=work)
 print("retro-state exit:", state.returncode, state.stderr.strip()[:400])
-result = json.loads(state.stdout.strip().splitlines()[-1])
+result = json.loads(state.stdout)
 print(json.dumps({k: result.get(k) for k in ("by_harness", "files_searched", "files_processed", "parse_errors", "filtered_by_cwd", "warnings")}, indent=1))
 sessions = sum(c["sessions"] for c in result["by_harness"].values())
 print("RESULT:", "PASS, the recorded session was found" if sessions == 1 else "FAIL, the recorded session was not found")
