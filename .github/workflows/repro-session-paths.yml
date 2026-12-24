@@ -9,14 +9,32 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        include:
+          - {os: windows-latest, shell: default}
+          - {os: ubuntu-latest, shell: default}
+          - {os: ubuntu-latest, shell: bash-3.2}
+    name: ${{ matrix.os }}, ${{ matrix.shell }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install
+      - name: Put bash 3.2, the version macOS ships, first on the PATH
+        if: matrix.shell == 'bash-3.2'
+        run: |
+          d="$RUNNER_TEMP/b32"; mkdir -p "$d/lib"; id=$(docker create bash:3.2.57)
+          docker cp "$id:/usr/local/bin/bash" "$d/bash-3.2"; docker cp -L "$id:/usr/lib/." "$d/lib/"; docker cp -L "$id:/lib/ld-musl-x86_64.so.1" "$d/lib/"
+          mkdir "$d/bin"; printf '#!/bin/sh\nexec "%s" --library-path "%s" "%s" "$@"\n' "$d/lib/ld-musl-x86_64.so.1" "$d/lib" "$d/bash-3.2" > "$d/bin/bash"; chmod +x "$d/bin/bash"
+          "$d/bin/bash" --version | head -1; echo "$d/bin" >> "$GITHUB_PATH"
       - name: Find one recorded session the way ce-retro does
         run: python repro/session_paths.py "${{ github.workspace }}"
+      - name: Related tests with the fix and with the original scripts
+        shell: bash
+        run: /usr/bin/bash repro/compare_tests.sh 58772c33a194cf357392147c3718b82d54e2f812
