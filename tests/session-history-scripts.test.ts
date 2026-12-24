@@ -2970,4 +2970,109 @@ describe("discover-sessions", () => {
     const files = stdout.trim().split("\n").filter((l) => l.trim())
     expect(files).toEqual([mainPath, worktreePath])
   })
+
+  describe("with cygpath, as under Git Bash", () => {
+    const onWindows = process.platform === "win32"
+    const SESSIONS: Record<string, string> = {
+      claude: ".claude/projects/-Users-test-Code-my-repo/s.jsonl",
+      codex: ".codex/sessions/s.jsonl",
+      cursor: ".cursor/projects/Users-test-Code-my-repo/agent-transcripts/s.jsonl",
+      pi: ".pi/agent/sessions/--Users-test-Code-my-repo--/s.jsonl",
+      omp: ".omp/agent/sessions/--Users-test-Code-my-repo--/s.jsonl",
+    }
+    const CYGPATH_STUB = [
+      "#!/bin/sh",
+      'echo started >> "$CYGPATH_LOG"',
+      '[ "$*" = "-m -f -" ] || { echo "cygpath: unexpected arguments: $*" >&2; exit 1; }',
+      "while IFS= read -r file; do",
+      '  case "$file" in',
+      `    "" | *unconvertible*) echo "cygpath: can't convert '$file'" >&2; exit 1 ;;`,
+      `    *) printf '%s\\n' "$NATIVE_HOME/\${file#"$HOME"/}" ;;`,
+      "  esac",
+      "done",
+      "",
+    ].join("\n")
+
+    // Git Bash calls C:\Users\... /c/Users/.... Off Windows, a symlinked alias of the home plays
+    // that second name and a stub plays `cygpath -m -f -`. Like the real one, the stub stops at
+    // the first path it cannot convert, and an empty path is one.
+    function gitBashHome() {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "git-bash-"))
+      const home = path.join(root, "Zoë Ångström")
+      const bin = path.join(root, "bin")
+      const log = path.join(root, "cygpath.log")
+      fs.mkdirSync(home)
+      const env: Record<string, string> = { HOME: home }
+      if (!onWindows) {
+        const alias = path.join(root, "alias")
+        fs.symlinkSync(home, alias)
+        fs.mkdirSync(bin)
+        fs.writeFileSync(path.join(bin, "cygpath"), CYGPATH_STUB, { mode: 0o755 })
+        Object.assign(env, { HOME: alias, NATIVE_HOME: home, CYGPATH_LOG: log, PATH: `${bin}:${process.env.PATH}` })
+      }
+      return { home, bin, log, env }
+    }
+
+    test.each([...Object.keys(SESSIONS), "all"])("--platform %s prints native paths from one cygpath call", async (platform) => {
+      const { home, log, env } = gitBashHome()
+      for (const file of Object.values(SESSIONS)) {
+        await writeFixture(path.join(home, file), "claude-session.jsonl")
+      }
+
+      const { stdout, stderr, exitCode } = await runDiscover(["my-repo", "7", "--platform", platform], env)
+
+      expect(exitCode).toBe(0)
+      expect(stderr).toBe("")
+      const expected = Object.keys(SESSIONS).filter((name) => platform === "all" || platform === name)
+      // The real cygpath prints C:/Users/...; resolving leaves only a wrong form to differ.
+      expect(stdout.trim().split("\n").map((f) => path.resolve(f)).sort()).toEqual(
+        expected.map((name) => path.join(home, SESSIONS[name])).sort()
+      )
+      if (!onWindows) expect(fs.readFileSync(log, "utf8")).toBe("started\n")
+    })
+
+    test("an empty result stays empty and succeeds", async () => {
+      const { env } = gitBashHome()
+      expect(await runDiscover(["my-repo", "7"], env)).toEqual({ stdout: "", stderr: "", exitCode: 0 })
+    })
+
+    test("an unknown platform still fails with its own message", async () => {
+      const { env } = gitBashHome()
+      expect(await runDiscover(["my-repo", "7", "--platform", "windsurf"], env)).toEqual({
+        stdout: "",
+        stderr: "Unknown platform: windsurf\n",
+        exitCode: 1,
+      })
+    })
+
+    test.skipIf(onWindows)("a path cygpath cannot convert fails the run, so the caller sees the short list", async () => {
+      const { home, env } = gitBashHome()
+      const project = path.join(home, ".claude/projects/-Users-test-Code-my-repo")
+      await writeFixture(path.join(project, "s.jsonl"), "claude-session.jsonl")
+      // Subagents are listed after their parents, so this path comes last.
+      await writeFixture(path.join(project, "s/subagents/unconvertible.jsonl"), "claude-subagent-session.jsonl")
+
+      const { stdout, stderr, exitCode } = await runDiscover(
+        ["my-repo", "7", "--platform", "claude", "--include-subagents"],
+        env
+      )
+
+      expect(exitCode).not.toBe(0)
+      expect(stderr).toContain("cygpath: can't convert")
+      expect(stdout).toBe(`${project}/s.jsonl\n`)
+    })
+
+    test.skipIf(onWindows).each(["with", "without"])("a search that fails partway keeps its files and exit status, %s cygpath", async (presence) => {
+      const { home, bin, env } = gitBashHome()
+      await writeFixture(path.join(home, SESSIONS.codex), "claude-session.jsonl")
+      fs.writeFileSync(path.join(bin, "find"), '#!/bin/sh\necho "$2/s.jsonl"\nexit 3\n', { mode: 0o755 })
+      if (presence === "without") fs.rmSync(path.join(bin, "cygpath"))
+
+      expect(await runDiscover(["my-repo", "7", "--platform", "codex"], env)).toEqual({
+        stdout: `${presence === "with" ? home : env.HOME}/${SESSIONS.codex}\n`,
+        stderr: "",
+        exitCode: 3,
+      })
+    })
+  })
 })

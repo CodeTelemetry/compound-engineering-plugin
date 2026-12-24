@@ -3,7 +3,7 @@
 #
 # Usage: discover-sessions.sh <repo-name> <days> [--cwd /abs/repo/root]... [--platform claude|codex|cursor|pi|omp] [--include-subagents]
 #
-# Outputs one file path per line. Safe in both bash and zsh (all globs guarded).
+# Outputs one file path per line (C:/... under Git Bash). Safe in both bash and zsh (all globs guarded).
 # Pass output to extract-metadata.py:
 #   python3 extract-metadata.py --cwd-filter <repo-name> $(bash discover-sessions.sh <repo-name> 7)
 #
@@ -275,6 +275,14 @@ discover_omp() {
     } | awk '!seen[$0]++'
 }
 
+# --- Native paths ---
+# Git Bash prints /c/Users/..., which native Windows Python cannot open. One cygpath
+# call converts the whole list, because starting a process there is slow. It stops at
+# the first path it cannot convert; pipefail then passes its exit status to the caller.
+to_native_paths() {
+    if command -v cygpath >/dev/null 2>&1; then cygpath -m -f -; else cat; fi
+}
+
 # --- Dispatch ---
 case "$PLATFORM" in
     claude)  discover_claude ;;
@@ -294,4 +302,4 @@ case "$PLATFORM" in
         echo "Unknown platform: $PLATFORM" >&2
         exit 1
         ;;
-esac
+esac | to_native_paths

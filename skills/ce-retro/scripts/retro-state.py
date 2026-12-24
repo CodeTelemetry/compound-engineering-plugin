@@ -493,6 +493,11 @@ def modified_since(path, cutoff):
         return False
 
 
+def is_under(path, folder, pathmod=os.path):
+    # On Windows, discovery prints forward slashes where realpath gives backslashes.
+    return pathmod.normcase(path).startswith(pathmod.normcase(pathmod.join(folder, "")))
+
+
 def count_unread_compressed_rollouts(homes, cutoff, readable):
     names = set()
     for sessions in {os.path.realpath(os.path.join(home, "sessions")) for home in homes}:
@@ -548,14 +553,16 @@ def cmd_sessions(args):
     for harness, store in [(None, None), *stores]:
         # An inherited session-dir override would win over the home passed here; empty counts as unset.
         env = dict(os.environ, **({HOME_VARS[harness]: store, "PI_CODING_AGENT_SESSION_DIR": ""} if harness else {}))
-        found = subprocess.run(discover + (["--platform", harness] if harness else []), capture_output=True, text=True, env=env)
+        # Git Bash writes UTF-8, which Python on Windows would decode with the ANSI code page.
+        found = subprocess.run(discover + (["--platform", harness] if harness else []), capture_output=True, text=True,
+                               encoding="utf-8" if IS_WINDOWS else None, env=env)
         got = [f for f in found.stdout.splitlines() if f]
         if found.returncode != 0:
             if not harness and not got:
                 raise Failure(EXIT_INVALID, "invalid-input", f"session discovery failed: {found.stderr.strip()}")
             warnings.append(f"discovery{' in ' + store if store else ''} exited {found.returncode}, so some stores may be missing: {found.stderr.strip()[:300]}")
         # Codex discovery also lists ~/.agents/sessions, which says nothing about this home.
-        if harness and any(f.startswith(os.path.join(store, "")) for f in got):
+        if harness and any(is_under(f, store) for f in got):
             active.add((harness, store))
         for f in got:
             real = os.path.realpath(f)
